@@ -24,7 +24,7 @@ O dashboard abre numa **tela de login**. Usuário e senha ficam no `.env`:
 
 ```
 DASH_LOGIN=mkt
-DASH_SENHA=123
+DASH_SENHA=***
 DASH_SECRET=<chave aleatória que assina o cookie de sessão>
 ```
 
