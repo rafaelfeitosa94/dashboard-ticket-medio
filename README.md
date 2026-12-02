@@ -62,8 +62,8 @@ regrava `data/dados.json`. Enquanto isso:
 
 A duração depende do servidor: as views `vw_faturamento_*` e `mane_2025_mais1`
 podem levar de alguns segundos a vários minutos cada (12 min no total em horário
-de pico). Nesta máquina a extração já roda sozinha, de hora em hora, pela tarefa
-agendada "Dashboard Ticket Medio - publicar dados" (ver *Atualização automática*).
+de pico). A extração também roda sozinha, de hora em hora, pelo workflow do GitHub
+Actions "Publicar dados" num runner instalado nesta máquina (ver *Atualização automática*).
 
 O ECharts é carregado do jsdelivr (com fallback para unpkg). Para uso sem internet,
 salve `echarts.min.js` (5.5.1) em `web/vendor/` — o `index.html` já tenta esse
@@ -87,31 +87,47 @@ numpy); para a máquina interna, `pip install -r requirements-local.txt`.
 ### Atualização automática dos dados
 
 ```
-Agendador do Windows (a cada hora) ─► publicar.bat ─► publicar.py
-    1. extract.build()  ─► data/dados.json, cupons_valor.parquet, cupons_valor.npz  (dashboard local)
-    2. commit solto com dados.json + cupons_valor.npz ─► force-push ─► origin/dados  (GitHub)
-Vercel: app.py baixa raw.githubusercontent.com/…/dados/… ─► memória ─► revalida a cada 3 min (ETag)
+GitHub Actions "Publicar dados" (cron de hora em hora / botão Run workflow)
+  └► runner self-hosted nesta máquina (C:\actions-runner, a única com acesso ao SQL Server)
+        checkout ─► copia o .env local ─► publicar.py
+            1. extract.build()  ─► data/dados.json, cupons_valor.parquet, cupons_valor.npz
+            2. commit solto com dados.json + cupons_valor.npz ─► force-push ─► origin/dados
+Vercel: app.py lê a branch dados (raw público ou API com DADOS_TOKEN) ─► memória ─► revalida a cada 3 min
 Navegador: a cada 5 min confere /api/status; se "atualizado_em" mudou, recarrega sem piscar
 ```
+
+- **Workflow** `.github/workflows/publicar-dados.yml`: `runs-on: [self-hosted, Windows, tm-dashboard]`,
+  cron `5 * * * *` (UTC) e `workflow_dispatch`. Histórico, logs e disparo manual na aba *Actions*;
+  o log do `publicar.py` fica anexado a cada execução (artefato `publicar-log`, 14 dias).
+  As credenciais do banco **não ficam no GitHub**: o workflow copia o `.env` do caminho da variável
+  `TM_ENV_PATH` (padrão: a pasta deste projeto nesta máquina). O push para `dados` usa o `GITHUB_TOKEN`.
+- **Runner** em `C:\actions-runner` (não é serviço: o usuário não é administrador). A tarefa do Windows
+  "GitHub Actions runner - dashboard" o inicia sem janela no logon, via `tools/runner_iniciar.vbs`.
+  Se o runner aparecer *offline* na aba Settings → Actions → Runners: `Start-ScheduledTask "GitHub Actions runner - dashboard"`.
+  A tarefa antiga "Dashboard Ticket Medio - publicar dados" (que chamava `publicar.bat` direto) ficou
+  desativada como reserva.
 
 - `python publicar.py` roda a extração e envia os dois arquivos para a branch `dados`
   como **um único commit sem histórico** (force-push). O repositório não cresce a cada
   rodada e **nenhum deploy é disparado** (`vercel.json` → `git.deploymentEnabled.dados = false`);
   o servidor publicado só recarrega o que mudou. Dos dados novos no banco até a tela:
-  o tempo da extração + até ~8 min (cache do GitHub + revalidação).
+  o tempo da extração (~15 min) + até ~8 min (cache do GitHub + revalidação).
+- **Repositório privado**: o Vercel só consegue ler a branch `dados` com `DADOS_TOKEN` nas variáveis
+  de ambiente (token do GitHub com permissão *Contents: read-only* só neste repositório). Sem o token,
+  o servidor lê o raw público — que deixa de existir quando o repositório fica privado.
 - Opções: `--sem-extrair` (só envia o que já está em `data/`), `--sem-enviar` (só extrai).
   Log em `data/logs/publicar.log`; um `publicar.lock` evita rodadas simultâneas.
 - Se o GitHub não responder, o servidor publicado usa a cópia de `data/` embutida no
   deploy (a do último push em `main`). `DADOS_URL` e `DADOS_TTL_S` (segundos) podem
   ser ajustados nas variáveis de ambiente do Vercel.
-- A tarefa agendada "Dashboard Ticket Medio - publicar dados" roda nesta máquina (a única
-  com acesso ao banco), de hora em hora, com o usuário conectado (sessão bloqueada
-  serve). Para rodar também sem ninguém logado: Agendador de Tarefas → Propriedades →
-  "Executar estando o usuário conectado ou não" (pede a senha do Windows). Comandos:
+- O runner roda com o usuário conectado (tela bloqueada serve). Para rodar também sem ninguém
+  logado: Agendador de Tarefas → tarefa "GitHub Actions runner - dashboard" → Propriedades →
+  "Executar estando o usuário conectado ou não" (pede a senha do Windows). Comandos úteis:
 
 ```powershell
-Get-ScheduledTask "Dashboard Ticket Medio - publicar dados" | Get-ScheduledTaskInfo   # última execução e resultado
-Start-ScheduledTask "Dashboard Ticket Medio - publicar dados"                          # rodar agora
+Get-ScheduledTask "GitHub Actions runner - dashboard" | Get-ScheduledTaskInfo   # runner iniciado?
+Start-ScheduledTask "GitHub Actions runner - dashboard"                          # (re)iniciar o runner
+python publicar.py                                                               # rodar a publicação à mão
 ```
 
 ## Estrutura
@@ -128,7 +144,9 @@ Start-ScheduledTask "Dashboard Ticket Medio - publicar dados"                   
 | `data/dados.json` | Dados agregados por loja/dia (gerado). |
 | `data/cupons_valor.parquet` | Uma linha por cupom (loja, data, valor), para o filtro de valor do cupom (gerado). |
 | `data/cupons_valor.npz` | A mesma tabela em numpy, lida na publicação (Vercel), onde não há pyarrow (gerado). |
-| `publicar.py`, `publicar.bat` | Fluxo agendado: extrai e envia `dados.json` + `cupons_valor.npz` para a branch `dados` (lida pelo Vercel). |
+| `publicar.py`, `publicar.bat` | Extrai e envia `dados.json` + `cupons_valor.npz` para a branch `dados` (lida pelo Vercel). |
+| `.github/workflows/publicar-dados.yml` | Workflow do GitHub Actions que roda `publicar.py` de hora em hora no runner self-hosted. |
+| `tools/runner_iniciar.vbs` | Inicia o runner (`C:\actions-runner`) sem janela; chamado pela tarefa do Windows no logon. |
 | `vercel.json`, `requirements.txt` | Configuração da publicação no Vercel; `requirements-local.txt` adiciona o que a máquina interna precisa. |
 | `sql/cupons_valor.sql` | Valor de cada cupom, derivada das fontes da consulta de cupons. |
 
