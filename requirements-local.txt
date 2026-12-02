@@ -1,0 +1,5 @@
+# Servidor interno (extração + dashboard): tudo do requirements.txt mais o acesso ao SQL Server.
+-r requirements.txt
+uvicorn
+pyodbc
+pyarrow

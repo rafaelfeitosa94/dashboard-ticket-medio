@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
+  "functions": {
+    "app.py": {
+      "excludeFiles": "{data/cupons_valor.parquet,data/cache/**,tools/**,sql/**,*.bat,*.md}"
+    }
+  },
+  "regions": ["gru1"]
+}

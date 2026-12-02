@@ -1,0 +1,7 @@
+# Dependências do servidor publicado (Vercel): só o necessário para servir o dashboard.
+# Para rodar a extração localmente use requirements-local.txt.
+fastapi
+pydantic
+pandas
+numpy
+python-dotenv

@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ticket Médio — Grupo Impettus</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@500;600;700&family=Montserrat:wght@400;500;600;700&family=Fredoka:wght@500;600;700&family=Outfit:wght@400;500;600&family=Bree+Serif&family=Nunito:wght@400;600;700&family=Anton&family=Work+Sans:wght@400;500;600&family=Oswald:wght@500;600;700&family=Arvo:wght@400;700&family=Poppins:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script>
+  // Fallback: se a CDN principal falhar, tenta outra e, por fim, uma cópia local em web/vendor/.
+  if (typeof echarts === 'undefined') {
+    document.write('<script src="https://unpkg.com/echarts@5.5.1/dist/echarts.min.js"><\/script>');
+    document.write('<script>if (typeof echarts === "undefined") document.write(\'<script src="vendor/echarts.min.js"><\\/script>\');<\/script>');
+  }
+</script>
+</head>
+<body data-brand="IMPETTUS">
+
+<header class="topo">
+  <div class="topo-arte" id="topoArte" aria-hidden="true"></div>
+  <div class="topo-marca">
+    <div class="marca-badge" id="marcaBadge" aria-hidden="true"></div>
+    <img class="marca-logo" id="marcaLogo" alt="" hidden>
+    <div>
+      <div class="marca-nome" id="marcaNome">Grupo Impettus</div>
+      <h1 class="titulo">Ticket médio <span class="titulo-sub">por TC e por cupom</span></h1>
+    </div>
+  </div>
+  <div class="topo-acoes">
+    <span class="atualizado" id="atualizadoEm">—</span>
+    <button type="button" class="btn btn-primario" id="btnAtualizar" title="Pede ao coletor do servidor que reexecute as consultas no SQL Server e regrave os dados">↻ Atualizar dados</button>
+    <button type="button" class="btn btn-icone" id="btnTema" aria-label="Alternar tema claro/escuro" title="Tema claro/escuro">☾</button>
+    <button type="button" class="btn btn-ghost btn-sair" id="btnSair" title="Encerrar a sessão">Sair</button>
+  </div>
+</header>
+<div class="faixa" id="faixaMarca" aria-hidden="true"></div>
+
+<section class="coleta" id="coleta" hidden aria-live="polite" aria-label="Progresso da atualização dos dados">
+  <div class="coleta-topo">
+    <span class="spinner spinner-sm" id="coletaSpin" aria-hidden="true"></span>
+    <strong class="coleta-titulo" id="coletaTitulo">Atualizando dados…</strong>
+    <span class="coleta-msg" id="coletaMsg"></span>
+    <span class="coleta-tempo" id="coletaTempo"></span>
+    <button type="button" class="btn-tab" id="coletaLogBtn" aria-expanded="false">Ver log</button>
+    <button type="button" class="btn-tab" id="coletaFechar" hidden>Fechar</button>
+  </div>
+  <div class="coleta-barra" role="progressbar" id="coletaBarra" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="coletaBarraFill"></span></div>
+  <pre class="coleta-log" id="coletaLog" hidden></pre>
+</section>
+
+<section class="filtros" aria-label="Filtros">
+  <div class="f-grupo f-periodo">
+    <label class="f-label">Período</label>
+    <div class="f-linha">
+      <input type="date" id="fDe" class="inp inp-data" aria-label="Data inicial">
+      <span class="f-sep">até</span>
+      <input type="date" id="fAte" class="inp inp-data" aria-label="Data final">
+      <select id="fPreset" class="inp inp-sel" aria-label="Períodos rápidos">
+        <option value="">Período rápido…</option>
+        <option value="ano">Ano todo (2026)</option>
+        <option value="mes">Mês atual</option>
+        <option value="mes-1">Mês anterior</option>
+        <option value="30">Últimos 30 dias</option>
+        <option value="90">Últimos 90 dias</option>
+        <option value="7">Últimos 7 dias</option>
+      </select>
+    </div>
+  </div>
+  <div class="f-grupo"><label class="f-label">Marca</label><div id="fMarca"></div></div>
+  <div class="f-grupo"><label class="f-label">Loja</label><div id="fLoja"></div></div>
+  <div class="f-grupo"><label class="f-label">Município</label><div id="fMun"></div></div>
+  <div class="f-grupo"><label class="f-label">UF</label><div id="fUf"></div></div>
+  <div class="f-grupo f-spread">
+    <label class="f-label">Spread TM por cupom (R$)</label>
+    <div class="f-linha">
+      <input type="number" id="fCupMin" class="inp inp-num" placeholder="de" min="0" step="1" aria-label="TM por cupom mínimo">
+      <span class="f-sep">–</span>
+      <input type="number" id="fCupMax" class="inp inp-num" placeholder="até" min="0" step="1" aria-label="TM por cupom máximo">
+    </div>
+  </div>
+  <div class="f-grupo f-spread">
+    <label class="f-label">Spread TM por TC (R$)</label>
+    <div class="f-linha">
+      <input type="number" id="fTcMin" class="inp inp-num" placeholder="de" min="0" step="1" aria-label="TM por TC mínimo">
+      <span class="f-sep">–</span>
+      <input type="number" id="fTcMax" class="inp inp-num" placeholder="até" min="0" step="1" aria-label="TM por TC máximo">
+    </div>
+  </div>
+  <div class="f-grupo f-spread f-valor">
+    <label class="f-label">Valor do cupom (R$)</label>
+    <div class="f-linha">
+      <input type="number" id="fValMin" class="inp inp-num" placeholder="de" min="0" step="1" aria-label="Valor mínimo do cupom">
+      <span class="f-sep">–</span>
+      <input type="number" id="fValMax" class="inp inp-num" placeholder="até" min="0" step="1" aria-label="Valor máximo do cupom">
+    </div>
+  </div>
+  <div class="f-grupo">
+    <label class="f-label">Spread aplicado por</label>
+    <div class="seg" id="fSpreadPor" role="group" aria-label="Aplicar spread por">
+      <button type="button" data-v="loja" class="ativo">Loja (média do período)</button>
+      <button type="button" data-v="dia">Dia</button>
+    </div>
+  </div>
+  <div class="f-grupo f-acoes">
+    <button type="button" class="btn btn-ghost" id="btnLimpar">Limpar filtros</button>
+  </div>
+</section>
+
+<div class="resumo-filtro" id="resumoFiltro"></div>
+
+<main class="conteudo">
+  <section class="kpis" aria-label="Indicadores">
+    <article class="tile tile-hero" id="kTmTc">
+      <div class="tile-label">TM por TC <span class="tile-def">faturamento ÷ pessoas</span></div>
+      <div class="tile-valor">—</div>
+      <div class="tile-delta"></div>
+      <svg class="tile-spark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true"></svg>
+    </article>
+    <article class="tile tile-hero2" id="kTmCup">
+      <div class="tile-label">TM por cupom <span class="tile-def">faturamento ÷ cupons</span></div>
+      <div class="tile-valor">—</div>
+      <div class="tile-delta"></div>
+      <svg class="tile-spark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true"></svg>
+    </article>
+    <article class="tile" id="kFat"><div class="tile-label">Faturamento</div><div class="tile-valor">—</div><div class="tile-delta"></div></article>
+    <article class="tile" id="kTc"><div class="tile-label">TC (pessoas)</div><div class="tile-valor">—</div><div class="tile-delta"></div></article>
+    <article class="tile" id="kCup"><div class="tile-label">Cupons</div><div class="tile-valor">—</div><div class="tile-delta"></div></article>
+    <article class="tile" id="kLojas"><div class="tile-label">Lojas no recorte</div><div class="tile-valor">—</div><div class="tile-delta"></div></article>
+    <article class="tile tile-faixa" id="kFaixa">
+      <div class="tile-label">Cupons na faixa <span class="tile-def" id="kFaixaDef">informe o valor do cupom (de – até)</span></div>
+      <div class="tile-valor">—</div>
+      <div class="tile-delta"></div>
+      <div class="tile-sub" id="kFaixaSub"></div>
+    </article>
+  </section>
+
+  <section class="grid">
+    <figure class="card card-wide" id="cEvolucao">
+      <figcaption class="card-cab">
+        <div><div class="card-titulo">Evolução do ticket médio</div><div class="card-sub">TM por TC e TM por cupom no período filtrado</div></div>
+        <div class="card-tools">
+          <div class="seg seg-sm" id="gran"><button type="button" data-v="dia">Dia</button><button type="button" data-v="semana" class="ativo">Semana</button><button type="button" data-v="mes">Mês</button></div>
+          <button type="button" class="btn-tab" data-tab="evolucao">Tabela</button>
+        </div>
+      </figcaption>
+      <div class="chart" data-chart="evolucao"></div>
+      <div class="tabela-view" hidden></div>
+    </figure>
+
+    <figure class="card" id="cPorMarca">
+      <figcaption class="card-cab">
+        <div><div class="card-titulo">TM por marca</div><div class="card-sub">ordenado por TM por TC</div></div>
+        <div class="card-tools"><button type="button" class="btn-tab" data-tab="porMarca">Tabela</button></div>
+      </figcaption>
+      <div class="chart" data-chart="porMarca"></div>
+      <div class="tabela-view" hidden></div>
+    </figure>
+
+    <figure class="card" id="cCupVal">
+      <figcaption class="card-cab">
+        <div><div class="card-titulo">Cupons por faixa de valor</div><div class="card-sub">quantidade de cupons por valor do cupom · a faixa filtrada fica em destaque</div></div>
+        <div class="card-tools"><button type="button" class="btn-tab" data-tab="cupVal">Tabela</button></div>
+      </figcaption>
+      <div class="chart" data-chart="cupVal"></div>
+      <div class="tabela-view" hidden></div>
+    </figure>
+
+    <figure class="card" id="cHist">
+      <figcaption class="card-cab">
+        <div><div class="card-titulo">Distribuição das lojas por TM</div><div class="card-sub">quantas lojas caem em cada faixa — as faixas dentro do spread ficam destacadas</div></div>
+        <div class="card-tools"><button type="button" class="btn-tab" data-tab="hist">Tabela</button></div>
+      </figcaption>
+      <div class="chart" data-chart="hist"></div>
+      <div class="tabela-view" hidden></div>
+    </figure>
+
+    <div class="medida-bar card-wide">
+      <span class="medida-label">Medida dos gráficos por marca e loja:</span>
+      <div class="seg seg-sm" id="medida"><button type="button" data-v="tc" class="ativo">TM por TC</button><button type="button" data-v="cup">TM por cupom</button></div>
+    </div>
+
+    <figure class="card card-wide" id="cEvolMarcas">
+      <figcaption class="card-cab">
+        <div><div class="card-titulo">Evolução por marca</div><div class="card-sub"></div></div>
+        <div class="card-tools"><button type="button" class="btn-tab" data-tab="evolMarcas">Tabela</button></div>
+      </figcaption>
+      <div class="chart" data-chart="evolMarcas"></div>
+      <div class="tabela-view" hidden></div>
+    </figure>
+
+    <figure class="card card-wide" id="cRanking">
+      <figcaption class="card-cab">
+        <div><div class="card-titulo">Ranking de lojas</div><div class="card-sub"></div></div>
+        <div class="card-tools">
+          <div class="seg seg-sm" id="rankMode"><button type="button" data-v="top" class="ativo">Maiores 20</button><button type="button" data-v="bottom">Menores 20</button><button type="button" data-v="all">Todas</button></div>
+          <button type="button" class="btn-tab" data-tab="ranking">Tabela</button>
+        </div>
+      </figcaption>
+      <div class="chart chart-auto" data-chart="ranking"></div>
+      <div class="tabela-view" hidden></div>
+    </figure>
+
+    <section class="card card-wide" id="cTabela">
+      <div class="card-cab">
+        <div><div class="card-titulo">Lojas no recorte</div><div class="card-sub">variação (Δ) comparada ao período imediatamente anterior, de mesma duração</div></div>
+        <div class="card-tools"><input type="search" id="tabBusca" class="inp inp-busca" placeholder="Filtrar loja…" aria-label="Filtrar tabela"><button type="button" class="btn btn-ghost" id="btnCsv">Exportar CSV</button></div>
+      </div>
+      <div class="tabela-wrap"><table class="tabela" id="tabLojas"><thead></thead><tbody></tbody></table></div>
+    </section>
+  </section>
+</main>
+
+<footer class="rodape">
+  <span id="rodapeInfo">Dados a partir de 01/01/2026 · TM por TC = faturamento ÷ pessoas atendidas · TM por cupom = faturamento ÷ cupons emitidos.</span>
+  <span class="rodape-grupo" id="rodapeGrupo" hidden><span>é uma marca do</span><img id="rodapeGrupoLogo" alt="Grupo Impettus"></span>
+</footer>
+
+<div class="overlay" id="overlay"><div class="overlay-box"><div class="spinner"></div><div id="overlayMsg">Carregando dados…</div></div></div>
+
+<script src="themes.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

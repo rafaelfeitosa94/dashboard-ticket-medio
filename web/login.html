@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Entrar — Ticket Médio · Grupo Impettus</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@500;600;700&family=Montserrat:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script src="themes.js"></script>
+<script>
+  // Tema: o escolhido no dashboard (localStorage) ou a preferência do sistema.
+  (function () {
+    let tema = 'light';
+    try { tema = localStorage.getItem('tm_tema') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'); } catch (e) {}
+    const tk = (window.BRAND_THEMES || {}).IMPETTUS;
+    const r = document.documentElement;
+    r.dataset.theme = tema;
+    if (tk) for (const k of ['bg', 'card', 'ink', 'ink2', 'muted', 'line', 'grid', 'accent', 'accent2', 'head', 'chip']) r.style.setProperty('--' + k, tk[tema][k]);
+    window.__tema = tema;
+  })();
+</script>
+</head>
+<body class="login-body" data-brand="IMPETTUS">
+
+<div class="login-arte" aria-hidden="true"></div>
+
+<main class="login" aria-labelledby="loginTitulo">
+  <div class="login-marca">
+    <img class="login-logo" id="loginLogo" alt="Grupo Impettus" src="assets/impettus_logo_light.png">
+  </div>
+  <h1 class="login-titulo" id="loginTitulo">Ticket médio</h1>
+  <p class="login-sub">Entre com as credenciais do dashboard para continuar.</p>
+
+  <form id="formLogin" class="login-form" novalidate>
+    <label class="login-campo">
+      <span class="f-label">Usuário</span>
+      <input class="inp" type="text" id="usuario" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required autofocus>
+    </label>
+    <label class="login-campo">
+      <span class="f-label">Senha</span>
+      <span class="login-senha">
+        <input class="inp" type="password" id="senha" name="password" autocomplete="current-password" required>
+        <button type="button" class="login-olho" id="btnOlho" aria-label="Mostrar senha" aria-pressed="false" title="Mostrar/ocultar senha">👁</button>
+      </span>
+    </label>
+    <label class="login-lembrar">
+      <input type="checkbox" id="lembrar"> Manter conectado neste computador (30 dias)
+    </label>
+    <div class="login-erro" id="loginErro" role="alert" hidden></div>
+    <button type="submit" class="btn btn-entrar" id="btnEntrar">Entrar</button>
+  </form>
+
+  <p class="login-rodape">Acesso restrito à equipe do Grupo Impettus.</p>
+</main>
+
+<script>
+  (function () {
+    const $ = (s) => document.querySelector(s);
+    const tema = window.__tema || 'light';
+    $('#loginLogo').src = tema === 'dark' ? 'assets/impettus_logo_dark.png' : 'assets/impettus_logo_light.png';
+    $('#loginLogo').addEventListener('error', () => { $('#loginLogo').hidden = true; });
+
+    // Para onde voltar depois de entrar (só caminhos internos, para não redirecionar para fora).
+    const params = new URLSearchParams(location.search);
+    let next = params.get('next') || '/';
+    if (!next.startsWith('/') || next.startsWith('//') || next.startsWith('/login')) next = '/';
+
+    const form = $('#formLogin'), erro = $('#loginErro'), btn = $('#btnEntrar'), senha = $('#senha');
+
+    $('#btnOlho').addEventListener('click', (e) => {
+      const mostrar = senha.type === 'password';
+      senha.type = mostrar ? 'text' : 'password';
+      e.currentTarget.setAttribute('aria-pressed', String(mostrar));
+      e.currentTarget.setAttribute('aria-label', mostrar ? 'Ocultar senha' : 'Mostrar senha');
+      senha.focus();
+    });
+
+    function mostrarErro(msg) { erro.textContent = msg; erro.hidden = false; }
+
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      erro.hidden = true;
+      const usuario = $('#usuario').value.trim();
+      if (!usuario || !senha.value) { mostrarErro('Informe usuário e senha.'); (usuario ? senha : $('#usuario')).focus(); return; }
+      btn.disabled = true; btn.textContent = 'Entrando…';
+      try {
+        const r = await fetch('/api/login', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ usuario, senha: senha.value, lembrar: $('#lembrar').checked }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.detail || ('Erro ' + r.status));
+        location.replace(next);
+      } catch (e) {
+        mostrarErro(e.message === 'Failed to fetch' ? 'Não foi possível falar com o servidor.' : e.message);
+        btn.disabled = false; btn.textContent = 'Entrar';
+        senha.value = ''; senha.focus();
+      }
+    });
+  })();
+</script>
+</body>
+</html>
