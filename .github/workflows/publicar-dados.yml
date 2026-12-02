@@ -1,0 +1,56 @@
+# Coleta agendada dos dados do dashboard.
+#
+# Roda num runner self-hosted (a máquina interna com acesso ao SQL Server — os runners
+# hospedados pelo GitHub não alcançam o banco). O passo final é o publicar.py: extrai
+# os dados e envia dados.json + cupons_valor.npz para a branch `dados`, que o servidor
+# no Vercel lê sozinho. Não há deploy nem crescimento do repositório.
+#
+# Credenciais do banco: ficam só na máquina do runner, no .env do projeto (nunca saem dela).
+# O caminho pode ser trocado na variável TM_ENV_PATH (Settings → Secrets and variables →
+# Actions → Variables). O push usa o GITHUB_TOKEN do próprio workflow.
+name: Publicar dados
+
+on:
+  schedule:
+    - cron: "5 * * * *"      # de hora em hora, aos 5 min (horário UTC; o GitHub pode atrasar alguns minutos)
+  workflow_dispatch:         # botão "Run workflow" na aba Actions
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publicar-dados
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: [self-hosted, Windows, tm-dashboard]
+    timeout-minutes: 90
+    env:
+      TM_ENV_PATH: ${{ vars.TM_ENV_PATH || 'C:\Users\rfeitosa\Desktop\projeto_tm_mkt\.env' }}
+      GIT_AUTHOR_NAME: github-actions[bot]
+      GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+      GIT_COMMITTER_NAME: github-actions[bot]
+      GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Credenciais do banco (.env local da máquina)
+        run: |
+          if (-not (Test-Path $env:TM_ENV_PATH)) { throw "Arquivo .env não encontrado em $env:TM_ENV_PATH" }
+          Copy-Item $env:TM_ENV_PATH .env
+
+      - name: Dependências
+        run: python -m pip install -q -r requirements-local.txt
+
+      - name: Extrair e publicar
+        run: python publicar.py
+
+      - name: Guardar log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: publicar-log
+          path: data/logs/publicar.log
+          retention-days: 14

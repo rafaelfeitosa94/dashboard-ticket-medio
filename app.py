@@ -170,7 +170,14 @@ def me(request: Request):
 #    DADOS_TTL_S segundos — sem novo deploy. Se o GitHub não responder, usa a cópia
 #    que foi embutida na publicação (data/).
 # ---------------------------------------------------------------------------
-DADOS_URL = os.getenv("DADOS_URL", "https://raw.githubusercontent.com/rafaelfeitosa94/dashboard-ticket-medio/dados/")
+DADOS_REPO = os.getenv("DADOS_REPO", "rafaelfeitosa94/dashboard-ticket-medio")
+DADOS_BRANCH = os.getenv("DADOS_BRANCH", "dados")
+# Repositório privado: DADOS_TOKEN (token do GitHub só com leitura de conteúdo deste repositório)
+# faz a leitura pela API; sem token, lê o raw público.
+DADOS_TOKEN = os.getenv("DADOS_TOKEN")
+_DADOS_API = bool(DADOS_TOKEN) and not os.getenv("DADOS_URL")
+DADOS_URL = os.getenv("DADOS_URL") or (f"https://api.github.com/repos/{DADOS_REPO}/contents/" if _DADOS_API
+                                       else f"https://raw.githubusercontent.com/{DADOS_REPO}/{DADOS_BRANCH}/")
 DADOS_TTL_S = int(os.getenv("DADOS_TTL_S", "180"))
 _remoto: dict[str, dict] = {}   # nome do arquivo -> {"bytes", "etag", "checado", "versao", "erro"}
 _remoto_lock = threading.Lock()
@@ -184,7 +191,12 @@ def _arquivo_remoto(nome: str) -> dict:
     with _remoto_lock:
         if time.time() - ent["checado"] < DADOS_TTL_S:
             return ent
-        req = urllib.request.Request(DADOS_URL + nome, headers={"User-Agent": "tm-dashboard", "Cache-Control": "no-cache"})
+        url = DADOS_URL + nome + (f"?ref={DADOS_BRANCH}" if _DADOS_API else "")
+        cab = {"User-Agent": "tm-dashboard", "Cache-Control": "no-cache"}
+        if DADOS_TOKEN:
+            cab.update({"Authorization": f"Bearer {DADOS_TOKEN}", "Accept": "application/vnd.github.raw+json",
+                        "X-GitHub-Api-Version": "2022-11-28"})
+        req = urllib.request.Request(url, headers=cab)
         if ent["etag"]:
             req.add_header("If-None-Match", ent["etag"])
         try:
