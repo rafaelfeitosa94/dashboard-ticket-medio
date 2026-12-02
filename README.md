@@ -41,8 +41,8 @@ Para trocar as credenciais, edite essas linhas e reinicie o servidor. Como funci
 - após 8 senhas erradas seguidas no mesmo IP, novas tentativas são recusadas por
   5 minutos.
 
-Se `DASH_SECRET` não existir, o servidor gera uma chave a cada execução (as sessões
-caem a cada reinício). O acesso é por HTTP na rede interna; para expor fora dela,
+Se `DASH_SECRET` não existir, o servidor deriva a chave do próprio login/senha
+(estável entre reinícios e instâncias); definir `DASH_SECRET` é o recomendado. O acesso é por HTTP na rede interna; para expor fora dela,
 coloque um proxy com HTTPS na frente.
 
 ### Botão "Atualizar dados"

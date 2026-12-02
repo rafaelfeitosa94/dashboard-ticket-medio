@@ -21,7 +21,6 @@ import hashlib
 import hmac
 import json
 import os
-import secrets
 import threading
 import time
 import traceback
@@ -49,14 +48,17 @@ app = FastAPI(title="Ticket Médio — Grupo Impettus")
 # ---------------------------------------------------------------------------
 AUTH_LOGIN = os.getenv("DASH_LOGIN", "mkt")
 AUTH_SENHA = os.getenv("DASH_SENHA", "123")
-# Sem DASH_SECRET no .env, gera um segredo por execução (as sessões caem ao reiniciar).
-AUTH_SECRET = (os.getenv("DASH_SECRET") or secrets.token_hex(32)).encode()
+# Sem DASH_SECRET, deriva o segredo do próprio login/senha: fica estável entre
+# reinícios e entre instâncias (no Vercel cada instância é um processo; um segredo
+# aleatório por processo faria o cookie valer numa instância e falhar na outra).
+# Defina DASH_SECRET (texto longo aleatório) para um segredo independente da senha.
+AUTH_SECRET = (os.getenv("DASH_SECRET") or hashlib.sha256(f"tm-dashboard|{AUTH_LOGIN}|{AUTH_SENHA}".encode()).hexdigest()).encode()
 COOKIE = "tm_sessao"
 SESSAO_S = 12 * 3600            # sessão padrão: 12 h
 SESSAO_LEMBRAR_S = 30 * 86400   # "manter conectado": 30 dias
 # Rotas abertas (a tela de login precisa do CSS, das fontes/imagens e da própria rota de login)
 _ABERTAS = {"/login", "/login.html", "/api/login", "/style.css", "/login.css", "/themes.js", "/favicon.ico"}
-_PREFIXOS_ABERTOS = ("/assets/",)
+_PREFIXOS_ABERTOS = ("/assets/", "/vendor/")
 _tentativas: dict[str, list[float]] = {}   # ip -> instantes das falhas recentes
 _LIMITE_FALHAS, _JANELA_S = 8, 300
 
