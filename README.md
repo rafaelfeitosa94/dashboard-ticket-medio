@@ -62,8 +62,8 @@ regrava `data/dados.json`. Enquanto isso:
 
 A duração depende do servidor: as views `vw_faturamento_*` e `mane_2025_mais1`
 podem levar de alguns segundos a vários minutos cada (12 min no total em horário
-de pico). A extração também pode ser agendada (Agendador de Tarefas do Windows)
-rodando `python extract.py` na pasta do projeto.
+de pico). Nesta máquina a extração já roda sozinha, de hora em hora, pela tarefa
+agendada "Dashboard Ticket Medio - publicar dados" (ver *Atualização automática*).
 
 O ECharts é carregado do jsdelivr (com fallback para unpkg). Para uso sem internet,
 salve `echarts.min.js` (5.5.1) em `web/vendor/` — o `index.html` já tenta esse
@@ -75,20 +75,44 @@ Dependências: Python 3.x com `pyodbc`, `pandas`, `fastapi`, `uvicorn`,
 ## Publicação no Vercel
 
 O repositório está ligado a um projeto no Vercel: cada `git push` na branch `main`
-publica de novo. Lá o servidor roda como função Python (`vercel.json`, preset
-FastAPI, região `gru1`) e serve **a última extração versionada em `data/`**
-(`dados.json` e `cupons_valor.npz`); não há acesso ao SQL Server, então o botão
-"Atualizar dados" fica desativado. Para atualizar o dashboard publicado:
-
-```powershell
-python extract.py        # no servidor interno, gera data/dados.json, .parquet e .npz
-git add data; git commit -m "Dados de <data>"; git push
-```
+publica o **código** de novo. Lá o servidor roda como função Python (`vercel.json`,
+preset FastAPI, região `gru1`). Não há acesso ao SQL Server, então o botão
+"Atualizar dados" fica desativado: os dados chegam pelo fluxo abaixo.
 
 As variáveis `DASH_LOGIN`, `DASH_SENHA` e `DASH_SECRET` ficam nas *Environment
 Variables* do projeto no Vercel (o `.env` não é versionado). Dependências da
 publicação em `requirements.txt` (sem pyodbc/pyarrow: o `.npz` é lido só com
 numpy); para a máquina interna, `pip install -r requirements-local.txt`.
+
+### Atualização automática dos dados
+
+```
+Agendador do Windows (a cada hora) ─► publicar.bat ─► publicar.py
+    1. extract.build()  ─► data/dados.json, cupons_valor.parquet, cupons_valor.npz  (dashboard local)
+    2. commit solto com dados.json + cupons_valor.npz ─► force-push ─► origin/dados  (GitHub)
+Vercel: app.py baixa raw.githubusercontent.com/…/dados/… ─► memória ─► revalida a cada 3 min (ETag)
+Navegador: a cada 5 min confere /api/status; se "atualizado_em" mudou, recarrega sem piscar
+```
+
+- `python publicar.py` roda a extração e envia os dois arquivos para a branch `dados`
+  como **um único commit sem histórico** (force-push). O repositório não cresce a cada
+  rodada e **nenhum deploy é disparado** (`vercel.json` → `git.deploymentEnabled.dados = false`);
+  o servidor publicado só recarrega o que mudou. Dos dados novos no banco até a tela:
+  o tempo da extração + até ~8 min (cache do GitHub + revalidação).
+- Opções: `--sem-extrair` (só envia o que já está em `data/`), `--sem-enviar` (só extrai).
+  Log em `data/logs/publicar.log`; um `publicar.lock` evita rodadas simultâneas.
+- Se o GitHub não responder, o servidor publicado usa a cópia de `data/` embutida no
+  deploy (a do último push em `main`). `DADOS_URL` e `DADOS_TTL_S` (segundos) podem
+  ser ajustados nas variáveis de ambiente do Vercel.
+- A tarefa agendada "Dashboard Ticket Medio - publicar dados" roda nesta máquina (a única
+  com acesso ao banco), de hora em hora, com o usuário conectado (sessão bloqueada
+  serve). Para rodar também sem ninguém logado: Agendador de Tarefas → Propriedades →
+  "Executar estando o usuário conectado ou não" (pede a senha do Windows). Comandos:
+
+```powershell
+Get-ScheduledTask "Dashboard Ticket Medio - publicar dados" | Get-ScheduledTaskInfo   # última execução e resultado
+Start-ScheduledTask "Dashboard Ticket Medio - publicar dados"                          # rodar agora
+```
 
 ## Estrutura
 
@@ -104,6 +128,7 @@ numpy); para a máquina interna, `pip install -r requirements-local.txt`.
 | `data/dados.json` | Dados agregados por loja/dia (gerado). |
 | `data/cupons_valor.parquet` | Uma linha por cupom (loja, data, valor), para o filtro de valor do cupom (gerado). |
 | `data/cupons_valor.npz` | A mesma tabela em numpy, lida na publicação (Vercel), onde não há pyarrow (gerado). |
+| `publicar.py`, `publicar.bat` | Fluxo agendado: extrai e envia `dados.json` + `cupons_valor.npz` para a branch `dados` (lida pelo Vercel). |
 | `vercel.json`, `requirements.txt` | Configuração da publicação no Vercel; `requirements-local.txt` adiciona o que a máquina interna precisa. |
 | `sql/cupons_valor.sql` | Valor de cada cupom, derivada das fontes da consulta de cupons. |
 
