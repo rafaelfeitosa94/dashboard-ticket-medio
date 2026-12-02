@@ -47,8 +47,16 @@ def log(msg: str):
 def git(*args: str) -> str:
     r = subprocess.run([GIT, *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", env=GIT_ENV)
     if r.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args[:2])} falhou: {(r.stderr or r.stdout).strip()[:400]}")
+        raise RuntimeError(f"git {' '.join(args[:2])} falhou (código {r.returncode}): {(r.stderr or r.stdout).strip()[:400]}")
     return r.stdout.strip()
+
+
+def _git_stdin(args: list[str], texto: str) -> str:
+    """git com entrada pela stdin, em bytes: no Windows o modo texto trocaria \\n por \\r\\n e o \\r entraria nos nomes."""
+    r = subprocess.run([GIT, *args], cwd=ROOT, input=texto.encode("utf-8"), capture_output=True, env=GIT_ENV)
+    if r.returncode != 0:
+        raise RuntimeError(f"git {args[0]} falhou: {r.stderr.decode('utf-8', 'replace').strip()[:300]}")
+    return r.stdout.decode().strip()
 
 
 def extrair():
@@ -78,15 +86,8 @@ def enviar() -> str:
         entradas.append(f"100644 blob {sha}\t{nome}")
     # Um vercel.json na branch impede o Vercel de tentar publicá-la (o de `main` também a desliga).
     vj = '{\n  "git": { "deploymentEnabled": { "%s": false } }\n}\n' % BRANCH_DADOS
-    r = subprocess.run([GIT, "hash-object", "-w", "--stdin"], cwd=ROOT, input=vj, capture_output=True, text=True, env=GIT_ENV)
-    if r.returncode != 0:
-        raise RuntimeError("git hash-object falhou: " + r.stderr.strip()[:300])
-    entradas.append(f"100644 blob {r.stdout.strip()}\tvercel.json")
-
-    r = subprocess.run([GIT, "mktree"], cwd=ROOT, input="\n".join(entradas) + "\n", capture_output=True, text=True, env=GIT_ENV)
-    if r.returncode != 0:
-        raise RuntimeError("git mktree falhou: " + r.stderr.strip()[:300])
-    tree = r.stdout.strip()
+    entradas.append(f"100644 blob {_git_stdin(['hash-object', '-w', '--stdin'], vj)}\tvercel.json")
+    tree = _git_stdin(["mktree"], "\n".join(entradas) + "\n")
     msg = f"Dados do dashboard — {datetime.now():%Y-%m-%d %H:%M}"
     commit = git("commit-tree", tree, "-m", msg)
     git("push", "--force", "--quiet", "origin", f"{commit}:refs/heads/{BRANCH_DADOS}")
