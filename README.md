@@ -23,7 +23,7 @@ python -m uvicorn app:app --host 0.0.0.0 --port 8050   # sobe o dashboard
 O dashboard abre numa **tela de login**. Usuário e senha ficam no `.env`:
 
 ```
-DASH_LOGIN=mkt
+DASH_LOGIN=***
 DASH_SENHA=***
 DASH_SECRET=<chave aleatória que assina o cookie de sessão>
 ```
