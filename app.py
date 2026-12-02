@@ -19,11 +19,14 @@ sessão criada por POST /api/login. Usuário e senha ficam no .env
 import base64
 import hashlib
 import hmac
+import io
 import json
 import os
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.request
 from datetime import datetime
 
 import numpy as np
@@ -37,8 +40,8 @@ import extract
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(ROOT, "web")
-# Na publicação (Vercel) não há acesso ao SQL Server: o dashboard serve a última
-# extração versionada em data/ e o botão "Atualizar dados" fica desativado.
+# Na publicação (Vercel) não há acesso ao SQL Server: os dados chegam prontos pela
+# branch `dados` do repositório (ver publicar.py) e o botão "Atualizar dados" fica desativado.
 PUBLICADO = bool(os.getenv("VERCEL"))
 
 app = FastAPI(title="Ticket Médio — Grupo Impettus")
@@ -158,6 +161,69 @@ def me(request: Request):
     return {"usuario": _usuario_do_token(request.cookies.get(COOKIE))}
 
 
+# ---------------------------------------------------------------------------
+# Fonte dos dados.
+#  - Servidor interno: os arquivos em data/ (gerados por extract.py / botão Atualizar).
+#  - Publicação (Vercel): publicar.py roda a extração na máquina interna (agendada) e
+#    envia dados.json + cupons_valor.npz para a branch `dados` do repositório no GitHub.
+#    Aqui o servidor baixa esses arquivos, guarda em memória e revalida (ETag) a cada
+#    DADOS_TTL_S segundos — sem novo deploy. Se o GitHub não responder, usa a cópia
+#    que foi embutida na publicação (data/).
+# ---------------------------------------------------------------------------
+DADOS_URL = os.getenv("DADOS_URL", "https://raw.githubusercontent.com/rafaelfeitosa94/dashboard-ticket-medio/dados/")
+DADOS_TTL_S = int(os.getenv("DADOS_TTL_S", "180"))
+_remoto: dict[str, dict] = {}   # nome do arquivo -> {"bytes", "etag", "checado", "versao", "erro"}
+_remoto_lock = threading.Lock()
+
+
+def _arquivo_remoto(nome: str) -> dict:
+    """Entrada de cache do arquivo `nome` na branch de dados (bytes None se nunca foi obtido)."""
+    ent = _remoto.setdefault(nome, {"bytes": None, "etag": None, "checado": 0.0, "versao": 0, "erro": None})
+    if time.time() - ent["checado"] < DADOS_TTL_S:
+        return ent
+    with _remoto_lock:
+        if time.time() - ent["checado"] < DADOS_TTL_S:
+            return ent
+        req = urllib.request.Request(DADOS_URL + nome, headers={"User-Agent": "tm-dashboard", "Cache-Control": "no-cache"})
+        if ent["etag"]:
+            req.add_header("If-None-Match", ent["etag"])
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                corpo = r.read()
+                if corpo != ent["bytes"]:
+                    ent["versao"] += 1
+                ent.update(bytes=corpo, etag=r.headers.get("ETag"), erro=None)
+        except urllib.error.HTTPError as e:
+            ent["erro"] = None if e.code == 304 else f"HTTP {e.code}"
+        except Exception as e:  # noqa: BLE001  (sem rede, timeout…): mantém o que já tinha
+            ent["erro"] = str(e)[:120]
+        ent["checado"] = time.time()
+        return ent
+
+
+def _dados_json():
+    """(bytes de dados.json, fonte) — fonte 'github' na publicação, 'local' nos arquivos de data/; (None, None) se não houver."""
+    if PUBLICADO:
+        ent = _arquivo_remoto("dados.json")
+        if ent["bytes"] is not None:
+            return ent["bytes"], "github"
+    if os.path.exists(extract.OUT_FILE):
+        with open(extract.OUT_FILE, "rb") as f:
+            return f.read(), "local"
+    return None, None
+
+
+def _atualizado_em(cabecalho: bytes | None):
+    """Lê "atualizado_em" do começo do JSON sem carregar o arquivo inteiro."""
+    if not cabecalho:
+        return None
+    head = cabecalho[:300].decode("utf-8", "ignore")
+    try:
+        return json.loads(head[: head.index('"data_inicio"')].rstrip(", ") + "}")["atualizado_em"]
+    except Exception:  # noqa: BLE001
+        return None
+
+
 _ESTADO_VAZIO = {"etapa": None, "mensagem": None, "feito": 0, "total": 0, "log": []}
 _estado = {"rodando": False, "inicio": None, "inicio_ts": None, "ultimo_erro": None, "ultimo_ok": None, **_ESTADO_VAZIO}
 _lock = threading.Lock()
@@ -188,25 +254,24 @@ def _atualizar():
 
 @app.get("/api/dados")
 def dados():
-    if not os.path.exists(extract.OUT_FILE):
+    corpo, fonte = _dados_json()
+    if corpo is None:
         raise HTTPException(404, "Dados ainda não extraídos. Rode `python extract.py` ou use o botão Atualizar.")
-    return FileResponse(extract.OUT_FILE, media_type="application/json", headers={"Cache-Control": "no-store"})
+    return Response(corpo, media_type="application/json", headers={"Cache-Control": "no-store", "X-Fonte-Dados": fonte})
 
 
 @app.get("/api/status")
 def status():
-    existe = os.path.exists(extract.OUT_FILE)
-    atualizado = None
-    if existe:
-        with open(extract.OUT_FILE, encoding="utf-8") as f:
-            # lê só o começo do arquivo para não carregar tudo
-            head = f.read(200)
-        try:
-            atualizado = json.loads(head[: head.index('"data_inicio"')].rstrip(", ") + "}")["atualizado_em"]
-        except Exception:  # noqa: BLE001
-            atualizado = None
+    corpo, fonte, erro = None, None, None
+    if PUBLICADO:
+        ent = _arquivo_remoto("dados.json")
+        corpo, fonte, erro = ent["bytes"], "github", ent["erro"]
+    if corpo is None and os.path.exists(extract.OUT_FILE):
+        with open(extract.OUT_FILE, "rb") as f:
+            corpo, fonte = f.read(300), "local"   # só o começo: basta para ler "atualizado_em"
     decorrido = int(time.time() - _estado["inicio_ts"]) if _estado["inicio_ts"] else None
-    return {**_estado, "decorrido_s": decorrido, "dados_existem": existe, "atualizado_em": atualizado, "publicado": PUBLICADO}
+    return {**_estado, "decorrido_s": decorrido, "dados_existem": corpo is not None, "atualizado_em": _atualizado_em(corpo),
+            "publicado": PUBLICADO, "fonte": fonte if corpo is not None else None, "fonte_erro": erro}
 
 
 # ---------------------------------------------------------------------------
@@ -214,11 +279,17 @@ def status():
 # Fica em memória (recarregado quando o arquivo muda) e responde às consultas
 # do filtro "Valor do cupom" e do gráfico de cupons por faixa de valor.
 # ---------------------------------------------------------------------------
-_cupv = {"mtime": None, "df": None}
+_cupv = {"chave": None, "df": None}
 _cupv_lock = threading.Lock()
 
 
-def _ler_cupons_valor():
+def _df_de_npz(origem) -> pd.DataFrame:
+    z = np.load(origem, allow_pickle=True)
+    return pd.DataFrame({"loja": pd.Categorical.from_codes(z["loja_cod"], list(z["loja_cat"])),
+                         "data": z["data"], "valor": z["valor"]})
+
+
+def _ler_cupons_valor_local():
     """Lê o parquet (pandas + pyarrow) ou, sem pyarrow/sem o parquet, a cópia .npz (só numpy)."""
     if os.path.exists(extract.CUPV_FILE):
         try:
@@ -228,20 +299,27 @@ def _ler_cupons_valor():
         except ImportError:
             pass
     if os.path.exists(extract.CUPV_NPZ):
-        z = np.load(extract.CUPV_NPZ, allow_pickle=True)
-        return pd.DataFrame({"loja": pd.Categorical.from_codes(z["loja_cod"], list(z["loja_cat"])),
-                             "data": z["data"], "valor": z["valor"]})
+        return _df_de_npz(extract.CUPV_NPZ)
     return None
 
 
 def _cupons_valor():
+    """DataFrame (loja, data, valor) em memória; recarregado quando a fonte muda (versão remota ou mtime local)."""
+    if PUBLICADO:
+        ent = _arquivo_remoto("cupons_valor.npz")
+        if ent["bytes"] is not None:
+            chave = ("github", ent["versao"])
+            with _cupv_lock:
+                if _cupv["chave"] != chave:
+                    _cupv.update(chave=chave, df=_df_de_npz(io.BytesIO(ent["bytes"])))
+                return _cupv["df"]
     arq = extract.CUPV_FILE if os.path.exists(extract.CUPV_FILE) else extract.CUPV_NPZ
     if not os.path.exists(arq):
         return None
-    mtime = os.path.getmtime(arq)
+    chave = ("local", os.path.getmtime(arq))
     with _cupv_lock:
-        if _cupv["mtime"] != mtime:
-            _cupv.update(mtime=mtime, df=_ler_cupons_valor())
+        if _cupv["chave"] != chave:
+            _cupv.update(chave=chave, df=_ler_cupons_valor_local())
         return _cupv["df"]
 
 
@@ -317,8 +395,8 @@ def cupons_hist(p: HistPedido):
 @app.post("/api/atualizar")
 def atualizar():
     if PUBLICADO:
-        return JSONResponse({"ok": False, "msg": "Na versão publicada não há acesso ao SQL Server. Rode a extração no servidor interno "
-                                                 "(python extract.py) e publique de novo para atualizar os dados."}, status_code=400)
+        return JSONResponse({"ok": False, "msg": "Na versão publicada não há acesso ao SQL Server: os dados são atualizados automaticamente "
+                                                 "pela extração agendada na máquina interna (publicar.py)."}, status_code=400)
     with _lock:
         if _estado["rodando"]:
             return JSONResponse({"ok": False, "msg": "Atualização já em andamento."}, status_code=409)

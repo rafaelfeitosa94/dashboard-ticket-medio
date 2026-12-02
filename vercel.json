@@ -6,5 +6,12 @@
       "excludeFiles": "{data/cupons_valor.parquet,data/cache/**,tools/**,sql/**,*.bat,*.md}"
     }
   },
-  "regions": ["gru1"]
+  "regions": [
+    "gru1"
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "dados": false
+    }
+  }
 }

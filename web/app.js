@@ -719,14 +719,28 @@
     $('#rodapeInfo').textContent = 'Dados a partir de ' + fmt.dataBR(minD) + ' · TM por TC = faturamento ÷ pessoas atendidas · TM por cupom = faturamento ÷ cupons emitidos.' + (avisos.length ? ' · ' + avisos.join(' · ') : '');
     atualizarOpcoes(); render();
   }
-  async function buscarDados() {
-    const ov = $('#overlay'); ov.hidden = false; $('#overlayMsg').textContent = 'Carregando dados…';
+  async function buscarDados(silencioso) {
+    const ov = $('#overlay');
+    if (!silencioso) { ov.hidden = false; $('#overlayMsg').textContent = 'Carregando dados…'; }
     try {
       const r = await fetch('/api/dados', { cache: 'no-store' });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || ('HTTP ' + r.status));
       carregar(await r.json()); ov.hidden = true;
-    } catch (e) { $('#overlayMsg').textContent = 'Não foi possível carregar os dados: ' + e.message + '. Rode "python extract.py" ou clique em Atualizar dados.'; $('.spinner', ov).style.display = 'none'; }
+    } catch (e) {
+      if (silencioso) return;
+      $('#overlayMsg').textContent = 'Não foi possível carregar os dados: ' + e.message + '. Rode "python extract.py" ou clique em Atualizar dados.'; $('.spinner', ov).style.display = 'none';
+    }
   }
+  // Os dados são republicados periodicamente (extração agendada): a cada 5 min confere
+  // /api/status e, se "atualizado_em" mudou, recarrega sem piscar a tela.
+  async function vigiarAtualizacao() {
+    try {
+      const s = await statusColeta();
+      if (!s.rodando && s.atualizado_em && state.dados && s.atualizado_em !== state.dados.atualizado_em) await buscarDados(true);
+    } catch (_) { /* servidor fora: tenta de novo no próximo ciclo */ }
+  }
+  setInterval(vigiarAtualizacao, 5 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) vigiarAtualizacao(); });
   // ---------- atualização dos dados (coletor no servidor) ----------
   // O botão só pede ao servidor (POST /api/atualizar); quem roda as consultas é o
   // coletor extract.py dentro do próprio processo do servidor. O front acompanha
@@ -778,7 +792,7 @@
   async function checarPublicado() {
     try {
       const s = await statusColeta();
-      if (s.publicado) { const b = $('#btnAtualizar'); b.disabled = true; b.title = 'Versão publicada: os dados são atualizados rodando a extração no servidor interno e publicando de novo.'; }
+      if (s.publicado) { const b = $('#btnAtualizar'); b.disabled = true; b.title = 'Versão publicada: os dados são atualizados automaticamente pela extração agendada na máquina interna (publicar.py). A tela recarrega sozinha quando há dados novos.'; }
     } catch (e) { /* sem status, segue normal */ }
   }
   async function retomarColeta() { try { const s = await statusColeta(); if (s.rodando) { mostrarColeta(s); acompanharColeta(); } } catch (_) { /* servidor fora */ } }
