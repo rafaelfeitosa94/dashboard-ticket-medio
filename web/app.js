@@ -714,9 +714,10 @@
     const av = d.avisos || {}; const avisos = [];
     if (av.lojas_sem_cupons?.length) avisos.push(av.lojas_sem_cupons.length + ' loja(s) sem cupons no período (TM por cupom indisponível): ' + av.lojas_sem_cupons.join(', '));
     if (av.lojas_sem_faturamento?.length) avisos.push(av.lojas_sem_faturamento.length + ' loja(s) só com cupons: ' + av.lojas_sem_faturamento.join(', '));
+    if (av.lojas_sem_tc_pag?.length) avisos.push(av.lojas_sem_tc_pag.length + ' loja(s) sem TC P/ PAG (TC só das vendas): ' + av.lojas_sem_tc_pag.join(', '));
     if (av.lojas_sem_valor_cupom?.length) avisos.push(av.lojas_sem_valor_cupom.length + ' loja(s) sem valor por cupom (ficam fora do filtro de valor do cupom): ' + av.lojas_sem_valor_cupom.join(', '));
     cupValCache = { chave: null, resp: null }; state.faixa.chave = undefined; carregarFaixa();
-    $('#rodapeInfo').textContent = 'Dados a partir de ' + fmt.dataBR(minD) + ' · TM por TC = faturamento ÷ pessoas atendidas · TM por cupom = faturamento ÷ cupons emitidos.' + (avisos.length ? ' · ' + avisos.join(' · ') : '');
+    $('#rodapeInfo').textContent = 'Dados a partir de ' + fmt.dataBR(minD) + ' · mesmas queries e regras do Panorama do ERP · TC = clientes (o maior entre o TC das vendas e a TC P/ PAG, por loja e dia) · TM por TC = faturamento ÷ clientes · TM por cupom = faturamento ÷ comandas.' + (avisos.length ? ' · ' + avisos.join(' · ') : '');
     atualizarOpcoes(); render();
   }
   async function buscarDados(silencioso) {

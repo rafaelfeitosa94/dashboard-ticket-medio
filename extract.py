@@ -1,10 +1,18 @@
 """
 Extração dos dados do dashboard de Ticket Médio.
 
-Lê sql/faturamento.sql e sql/cupons.sql (as consultas originais, com UNION ALL),
-divide cada uma nos seus ramos (linhas "UNION ALL"), roda ramo a ramo no SQL Server
-com o filtro de data >= 2026-01-01, agrega por LOJA + DATA no pandas e grava um
+Lê sql/faturamento.sql, sql/cupons.sql e sql/tc_pag.sql (as consultas do coletor do ERP,
+com UNION ALL), divide cada uma nos seus ramos (linhas "UNION ALL"), roda ramo a ramo no
+SQL Server com o filtro de data >= 2026-01-01, agrega por LOJA + DATA no pandas e grava um
 JSON compacto em data/dados.json.
+
+Regras iguais às do Panorama do ERP e do dashboard da Ação Copo 15 Anos (alinhadas em 2026-12-04):
+  - faturamento e TC: soma dos tipos de venda da consulta de vendas, por loja/dia;
+  - cupons: comandas da consulta de cupons do ERP (Espetto/Mané pela bd_vendas_v3), por loja/dia;
+  - TC (clientes) = em cada loja e dia, o MAIOR entre o TC das vendas e a "TC P/ PAG" (clientes
+    contados pelos pagamentos; loja/dia sem linha nela fica só com o TC das vendas);
+  - dia sem venda (sem faturamento nem TC na consulta de vendas, só pagamentos ou cupons) não
+    conta clientes nem cupons.
 
 Rodar ramo a ramo é ~15x mais rápido do que o UNION ALL inteiro (plano ruim no
 SQL Server 2014) e dá log de progresso por ramo.
@@ -167,7 +175,8 @@ def salvar_npz(out):
 
 def build(on_progress=None) -> dict:
     """Roda a coleta completa. `on_progress(dict)` recebe cada passo (usado pelo servidor)."""
-    total = len(branches("faturamento")) + len(branches("cupons")) + len(branches("cupons_valor")) + 2  # +2 = consolidações
+    total = (len(branches("faturamento")) + len(branches("cupons")) + len(branches("tc_pag"))
+             + len(branches("cupons_valor")) + 2)  # +2 = consolidações
     prog = Progresso(on_progress, total)
     prog("Conectando ao SQL Server…", etapa="conexao")
     t0 = time.time()
@@ -176,6 +185,7 @@ def build(on_progress=None) -> dict:
 
     fat = run_branches("faturamento", "DATA_HORA", cn, prog)
     cup = run_branches("cupons", "DATA", cn, prog)
+    tcp = run_branches("tc_pag", "DATA", cn, prog)
     cupv = run_branches("cupons_valor", "DATA", cn, prog)
     cn.close()
     prog("Consolidando por loja e dia…", etapa="consolidacao")
@@ -196,27 +206,33 @@ def build(on_progress=None) -> dict:
         MUNICIPIO=("MUNICIPIO", "first"),
         UF=("UF", "first"),
         FATURAMENTO=("FATURAMENTO", "sum"),
-        TC=("TC", "sum"),
+        TC_VENDAS=("TC", "sum"),
     )
+    # dia com venda (regra do ERP): faturamento ou TC na consulta de vendas. Dia só com
+    # pagamentos ou cupons fica de fora (não conta clientes nem cupons).
+    fat = fat[(fat["FATURAMENTO"] != 0) | (fat["TC_VENDAS"] != 0)]
 
-    # --- cupons -------------------------------------------------------------
+    # --- cupons (comandas), por loja/dia ------------------------------------
     cup["DATA"] = pd.to_datetime(cup["DATA"]).dt.strftime("%Y-%m-%d")
-    cup["LOJA"] = cup["LOJA"].astype(str).str.strip()
-    cup["K_LOJA"] = cup["LOJA"].map(norm)
-    cup["K_MARCA"] = cup["MARCA"].map(marca_key)
+    cup["K_LOJA"] = cup["LOJA"].astype(str).str.strip().map(norm)
     cup["CUPONS"] = pd.to_numeric(cup["CUPONS"], errors="coerce").fillna(0.0)
     cup = cup[cup["DATA"] >= DATA_INICIO]
-    cup = cup.groupby(["K_LOJA", "DATA"], as_index=False).agg(
-        LOJA_C=("LOJA", "first"), K_MARCA_C=("K_MARCA", "first"), CUPONS=("CUPONS", "sum")
-    )
+    cup = cup.groupby(["K_LOJA", "DATA"], as_index=False).agg(CUPONS=("CUPONS", "sum"))
 
-    # --- junção (outer: mantém dias só com faturamento ou só com cupons) ----
-    df = fat.merge(cup, on=["K_LOJA", "DATA"], how="outer")
-    df["LOJA"] = df["LOJA"].fillna(df["LOJA_C"])
-    df["K_MARCA"] = df["K_MARCA"].fillna(df["K_MARCA_C"])
-    for c in ("FATURAMENTO", "TC", "CUPONS"):
+    # --- "TC P/ PAG" (clientes pelos pagamentos), tipos de venda somados por loja/dia --
+    tcp["DATA"] = pd.to_datetime(tcp["DATA"]).dt.strftime("%Y-%m-%d")
+    tcp["K_LOJA"] = tcp["LOJA"].astype(str).str.strip().map(norm)
+    tcp["TC_PAG"] = pd.to_numeric(tcp["TC"], errors="coerce").fillna(0.0)
+    tcp = tcp[tcp["DATA"] >= DATA_INICIO]
+    tcp = tcp.groupby(["K_LOJA", "DATA"], as_index=False).agg(TC_PAG=("TC_PAG", "sum"))
+
+    # --- junção: só os dias com venda; cupons e TC P/ PAG entram onde existem -----
+    df = fat.merge(cup, on=["K_LOJA", "DATA"], how="left").merge(tcp, on=["K_LOJA", "DATA"], how="left")
+    for c in ("CUPONS", "TC_PAG"):
         df[c] = df[c].fillna(0.0)
-    df = df[(df["FATURAMENTO"] != 0) | (df["TC"] != 0) | (df["CUPONS"] != 0)]
+    # Clientes (TC) = o maior entre o TC das vendas e a TC P/ PAG, loja a loja e dia a dia
+    # (loja/dia sem TC P/ PAG fica com o TC das vendas) — a mesma conta do ERP e do dashboard dos copos.
+    df["TC"] = df[["TC_VENDAS", "TC_PAG"]].max(axis=1)
 
     # município/UF da loja: valor mais frequente nos dias com faturamento
     com_mun = df[df["MUNICIPIO"].fillna("") != ""]
@@ -226,9 +242,11 @@ def build(on_progress=None) -> dict:
     df["UF"] = df["UF"].fillna("").replace("", "--")
     df = df.sort_values(["K_MARCA", "LOJA", "DATA"])
 
-    tot = df.groupby("LOJA")[["FATURAMENTO", "CUPONS"]].sum()
+    tot = df.groupby("LOJA")[["FATURAMENTO", "CUPONS", "TC_PAG"]].sum()
     lojas_sem_cupom = sorted(tot[tot["CUPONS"] == 0].index)
     lojas_sem_fat = sorted(tot[tot["FATURAMENTO"] == 0].index)
+    lojas_sem_tc_pag = sorted(tot[tot["TC_PAG"] == 0].index)
+    dias_tc_pag = int((df["TC_PAG"] > df["TC_VENDAS"]).sum())  # dias em que a TC P/ PAG corrigiu o TC para cima
 
     # --- valor por cupom (parquet, consultado pelo servidor sob demanda) ----
     nome_loja = dict(zip(df["K_LOJA"], df["LOJA"]))
@@ -238,14 +256,18 @@ def build(on_progress=None) -> dict:
         "atualizado_em": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "data_inicio": DATA_INICIO,
         "marcas": MARCAS,
-        "colunas": ["loja", "data", "marca", "municipio", "uf", "faturamento", "tc", "cupons"],
+        # tc = max(tc_vendas, tc_pag) por loja/dia; as duas fontes ficam no fim da linha para conferência com o ERP
+        "colunas": ["loja", "data", "marca", "municipio", "uf", "faturamento", "tc", "cupons", "tc_vendas", "tc_pag"],
         "linhas": [
-            [r.LOJA, r.DATA, r.K_MARCA, r.MUNICIPIO, r.UF, round(float(r.FATURAMENTO), 2), float(r.TC), float(r.CUPONS)]
+            [r.LOJA, r.DATA, r.K_MARCA, r.MUNICIPIO, r.UF, round(float(r.FATURAMENTO), 2), float(r.TC), float(r.CUPONS),
+             float(r.TC_VENDAS), float(r.TC_PAG)]
             for r in df.itertuples(index=False)
         ],
         "avisos": {"lojas_sem_cupons": lojas_sem_cupom, "lojas_sem_faturamento": lojas_sem_fat,
-                   "lojas_sem_valor_cupom": info_cupv["lojas_sem_valor"]},
+                   "lojas_sem_tc_pag": lojas_sem_tc_pag, "lojas_sem_valor_cupom": info_cupv["lojas_sem_valor"]},
         "cupons_valor": {"cupons": info_cupv["cupons"], "lojas": info_cupv["lojas"]},
+        "regras": {"fonte": "queries do coletor do ERP (vendas, cupons, tc_pag) — Panorama do ERP e dashboard Copo 15 Anos",
+                   "tc": "maior entre tc_vendas e tc_pag por loja/dia", "dias_tc_pag_maior": dias_tc_pag},
     }
     os.makedirs(DATA_DIR, exist_ok=True)
     tmp = OUT_FILE + ".tmp"
@@ -262,6 +284,10 @@ def build(on_progress=None) -> dict:
         print(f"  aviso: {len(lojas_sem_cupom)} lojas sem cupons: {', '.join(lojas_sem_cupom[:10])}")
     if lojas_sem_fat:
         print(f"  aviso: {len(lojas_sem_fat)} lojas só com cupons: {', '.join(lojas_sem_fat[:10])}")
+    if lojas_sem_tc_pag:
+        print(f"  aviso: {len(lojas_sem_tc_pag)} lojas sem TC P/ PAG (TC só das vendas): {', '.join(lojas_sem_tc_pag[:10])}")
+    print(f"  TC P/ PAG maior que o TC das vendas em {dias_tc_pag:,} dias loja/dia; "
+          f"TC total {df['TC'].sum():,.0f} (vendas {df['TC_VENDAS'].sum():,.0f}, pagamentos {df['TC_PAG'].sum():,.0f})")
     return out
 
 

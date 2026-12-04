@@ -1,44 +1,53 @@
--- Valor de cada cupom (uma linha por cupom) a partir de 2026-01-01.
--- Derivada das mesmas fontes e filtros da consulta de cupons (sql/cupons.sql),
--- trocando o COUNT por o valor do documento. Usada pelo filtro "Valor do cupom"
--- e pelo gráfico de cupons por faixa de valor.
--- extract.py roda cada ramo separadamente e grava data/cupons_valor.parquet.
+-- Valor de cada cupom (uma linha por cupom/comanda) a partir de 2026-01-01.
+-- Mesmas fontes e filtros da consulta de cupons (sql/cupons.sql, a do coletor do ERP), trocando a
+-- contagem pelo valor da comanda. Usada pelo filtro "Valor do cupom" e pelo gráfico de cupons por
+-- faixa de valor. extract.py roda cada ramo separadamente e grava data/cupons_valor.parquet.
+--
+-- Alinhada em 2026-12-04 ao dashboard da Ação Copo 15 Anos (sp_dashboard_copo15):
+--   Espetto / Mané ... comandas da bd_vendas_v3 (loja, dia, tipo de venda, controle); valor = CONSUMO da
+--                      comanda = SUM(valLiquido) - SUM(valAcrescimo), sem taxa de serviço — a base da regra
+--                      "comanda acima de R$ 250" daquele dashboard. Por isso a soma dos cupons não fecha
+--                      com o faturamento (que inclui taxa de serviço e desconta cortesias).
+--   Villa Lobos ...... vw_faturamento_villa_lobos_cupom, SUM(VALOR) por COMANDAS (1 cupom = 1 comanda).
+--   Península ........ BD_VENDAS.TOT_CUPON somado por comanda (NUM_LANCTO); nos dias em que a BD_VENDAS
+--                      não tem dados, soma de BD_PRODUTOS.TOTAL da comanda.
+--   Bendito / Buteco . BD_tc_V2 (como a contagem de cupons do ERP), valLiquido somado por controle.
+--   PRODUTOS SW (Espetto, sistema antigo) ... soma de valorTotal por movimentoId.
+--   DESCONTOS (Buteco, sistema antigo) ...... Recebido.
+--   bd_vendas (Sirène) ...................... VlrTotal (uma linha por venda; o NrCupom se repete no dia
+--                                             entre turnos/caixas, mas são vendas distintas).
 --
 -- Colunas: LOJA, DATA, VALOR, MARCA
--- Valor usado por fonte:
---   BD_tc_V2 (Espetto/Mané/Bendito/Buteco 2025+) ...... valLiquido
---   PRODUTOS SW (Espetto, sistema antigo) .............. soma de valorTotal por movimentoId
---   DESCONTOS (Buteco, sistema antigo) ................. Recebido
---   bd_vendas (Sirène) ................................. VlrTotal (uma linha por venda; o NrCupom se repete
---                                                        no dia entre turnos/caixas, mas são vendas distintas)
---   bd_zig BD_TC (Villa Lobos) ......................... soma de productsValue_float por transactionId
---   bd_peninsula_frest BD_VENDAS (Península) ........... TOT_PAGO
 
-SELECT l.lojas AS 'LOJA', CAST(p.dataVenda AS DATE) AS 'DATA', p.valLiquido AS 'VALOR', 'ESPETTO' AS 'MARCA'
-FROM bd_espetto_2025.dbo.BD_tc_V2 p
-JOIN bd_espetto_2025.dbo.BD_LOJAS_DEGUST l ON l.id = p.codLoja
-WHERE p.cancelada = 'N' AND p.dataVenda >= '2026-01-01'
+SELECT l.lojas AS 'LOJA', CAST(v.dataVenda AS DATE) AS 'DATA', SUM(v.valLiquido) - SUM(v.valAcrescimo) AS 'VALOR', 'ESPETTO' AS 'MARCA'
+FROM bd_espetto_2025.dbo.bd_vendas_v3 v
+JOIN bd_espetto_2025.dbo.BD_LOJAS_DEGUST l ON l.id = v.codLoja
+WHERE v.cancelada = 'N' AND v.dataVenda >= '2026-01-01'
+GROUP BY l.lojas, CAST(v.dataVenda AS DATE), v.tipoVenda, v.controle
 
 union all
 
-SELECT l.lojas AS 'LOJA', CAST(p.dataVenda AS DATE) AS 'DATA', p.valLiquido AS 'VALOR', 'MANÉ' AS 'MARCA'
-FROM bd_mane_2025.dbo.BD_tc_V2 p
-JOIN bd_mane_2025.dbo.BD_LOJAS_DEGUST l ON l.id = p.codLoja
-WHERE p.cancelada = 'N' AND p.dataVenda >= '2026-01-01'
+SELECT l.lojas AS 'LOJA', CAST(v.dataVenda AS DATE) AS 'DATA', SUM(v.valLiquido) - SUM(v.valAcrescimo) AS 'VALOR', 'MANÉ' AS 'MARCA'
+FROM bd_mane_2025.dbo.bd_vendas_v3 v
+JOIN bd_mane_2025.dbo.BD_LOJAS_DEGUST l ON l.id = v.codLoja
+WHERE v.cancelada = 'N' AND v.dataVenda >= '2026-01-01'
+GROUP BY l.lojas, CAST(v.dataVenda AS DATE), v.tipoVenda, v.controle
 
 union all
 
-SELECT l.lojas AS 'LOJA', CAST(p.dataVenda AS DATE) AS 'DATA', p.valLiquido AS 'VALOR', 'BENDITO' AS 'MARCA'
+SELECT l.lojas AS 'LOJA', CAST(p.dataVenda AS DATE) AS 'DATA', SUM(p.valLiquido) AS 'VALOR', 'BENDITO' AS 'MARCA'
 FROM bd_bendito_2025.dbo.BD_tc_V2 p
 JOIN bd_bendito_2025.dbo.BD_LOJAS_DEGUST l ON l.id = p.codLoja
 WHERE p.cancelada = 'N' AND p.dataVenda >= '2026-01-01'
+GROUP BY l.lojas, CAST(p.dataVenda AS DATE), p.tipoVenda, p.controle
 
 union all
 
-SELECT l.lojas AS 'LOJA', CAST(p.dataVenda AS DATE) AS 'DATA', p.valLiquido AS 'VALOR', 'BUTECO' AS 'MARCA'
+SELECT l.lojas AS 'LOJA', CAST(p.dataVenda AS DATE) AS 'DATA', SUM(p.valLiquido) AS 'VALOR', 'BUTECO' AS 'MARCA'
 FROM bd_buteco_2025.dbo.BD_tc_V2 p
 JOIN bd_buteco_2025.dbo.BD_LOJAS_DEGUST l ON l.id = p.codLoja
 WHERE p.cancelada = 'N' AND p.dataVenda >= '2026-01-01'
+GROUP BY l.lojas, CAST(p.dataVenda AS DATE), p.tipoVenda, p.controle
 
 union all
 
@@ -63,15 +72,27 @@ WHERE v.DescSituacao = 'Finalizado' AND v.DataMovimento >= '2026-01-01'
 
 union all
 
--- Zig: uma transação pode ter mais de uma linha (pagamento dividido ou linha de
--- valor zero), por isso agrupa por transactionId e soma o valor: 1 cupom = 1 transação.
-SELECT 'ESP VILLA LOBOS' AS 'LOJA', CAST(MIN(v.date) AS DATE) AS 'DATA', SUM(v.productsValue_float) AS 'VALOR', 'ESPETTO' AS 'MARCA'
-FROM bd_zig.dbo.BD_TC v
-WHERE v.date > '2026-01-22'
-GROUP BY v.transactionId
+-- Villa Lobos (Zig): 1 cupom = 1 comanda da view, como a contagem de cupons do ERP e o dashboard dos copos.
+SELECT LOJA AS 'LOJA', DATA AS 'DATA', SUM(VALOR) AS 'VALOR', 'ESPETTO' AS 'MARCA'
+FROM vw_faturamento_villa_lobos_cupom
+WHERE DATA > '2026-01-22'
+GROUP BY LOJA, DATA, COMANDAS
 
 union all
 
-SELECT 'ESP PENÍNSULA' AS 'LOJA', TRY_CONVERT(DATE, DATA, 103) AS 'DATA', TOT_PAGO AS 'VALOR', 'ESPETTO' AS 'MARCA'
+-- Península (PDV próprio; DATA em texto dd/mm/aaaa; comanda = NUM_LANCTO): TOT_CUPON da BD_VENDAS por comanda…
+SELECT 'ESP PENÍNSULA' AS 'LOJA', TRY_CONVERT(DATE, DATA, 103) AS 'DATA', SUM(TOT_CUPON) AS 'VALOR', 'ESPETTO' AS 'MARCA'
 FROM bd_peninsula_frest.dbo.BD_VENDAS
-WHERE TRY_CONVERT(DATETIME, DATA, 103) >= '2026-01-01'
+WHERE TRY_CONVERT(DATE, DATA, 103) >= '2026-01-01'
+GROUP BY TRY_CONVERT(DATE, DATA, 103), NUM_LANCTO
+
+union all
+
+-- …e, nos dias em que a BD_VENDAS não tem dados, a soma dos produtos (BD_PRODUTOS.TOTAL) de cada comanda.
+SELECT 'ESP PENÍNSULA' AS 'LOJA', TRY_CONVERT(DATE, p.DATA, 103) AS 'DATA', SUM(p.TOTAL) AS 'VALOR', 'ESPETTO' AS 'MARCA'
+FROM bd_peninsula_frest.dbo.BD_PRODUTOS p
+WHERE TRY_CONVERT(DATE, p.DATA, 103) >= '2026-01-01'
+  AND TRY_CONVERT(DATE, p.DATA, 103) NOT IN (
+      SELECT DISTINCT TRY_CONVERT(DATE, DATA, 103) FROM bd_peninsula_frest.dbo.BD_VENDAS
+      WHERE TRY_CONVERT(DATE, DATA, 103) >= '2026-01-01')
+GROUP BY TRY_CONVERT(DATE, p.DATA, 103), p.NUM_LANCTO

@@ -53,7 +53,7 @@ importado por `app.py`) reexecuta as consultas no SQL Server, ramo a ramo, e
 regrava `data/dados.json`. Enquanto isso:
 
 - um painel abaixo do cabeçalho mostra a etapa atual (qual tabela/view está sendo
-  consultada), o andamento (`n/23 etapas`), o tempo decorrido e um log (**Ver log**);
+  consultada), o andamento (`n/44 etapas`), o tempo decorrido e um log (**Ver log**);
 - o dashboard continua utilizável com os dados antigos; ao terminar, os novos dados
   são carregados automaticamente e o carimbo "Dados atualizados em…" muda;
 - se a página for recarregada (ou aberta por outra pessoa) durante a coleta, o
@@ -134,9 +134,10 @@ python publicar.py                                                              
 
 | Caminho | O que é |
 |---|---|
-| `sql/faturamento.sql` | Consulta original de faturamento/TC (intacta). |
-| `sql/cupons.sql` | Consulta original de cupons por hora (intacta). |
-| `extract.py` | Coletor: divide cada consulta nos ramos `UNION ALL`, roda ramo a ramo com `data >= 2026-01-01`, junta por loja + dia e grava `data/dados.json`. `build(on_progress)` reporta cada etapa. |
+| `sql/faturamento.sql` | Faturamento e TC: cópia da query `vendas.sql` do coletor do ERP (intacta). |
+| `sql/cupons.sql` | Cupons (comandas): cópia da query `cupons.sql` do coletor do ERP (intacta). |
+| `sql/tc_pag.sql` | "TC P/ PAG" (clientes pelos pagamentos): cópia da query `tc_pag.sql` do coletor do ERP (intacta). |
+| `extract.py` | Coletor: divide cada consulta nos ramos `UNION ALL`, roda ramo a ramo com `data >= 2026-01-01`, junta por loja + dia com as regras do ERP e grava `data/dados.json`. `build(on_progress)` reporta cada etapa. |
 | `app.py` | Servidor FastAPI: login por sessão (cookie assinado), serve `web/` e as rotas `/api/dados`, `/api/atualizar` (dispara o coletor em segundo plano), `/api/status` (etapa, progresso, log, erro) e `/api/cupons/*`. |
 | `web/index.html`, `style.css`, `app.js` | Dashboard (filtros, KPIs, gráficos ECharts, tabela, exportação CSV). |
 | `web/login.html` | Tela de login (usa os tokens do tema Impettus e a logo do manual). |
@@ -148,11 +149,33 @@ python publicar.py                                                              
 | `.github/workflows/publicar-dados.yml` | Workflow do GitHub Actions que roda `publicar.py` de hora em hora no runner self-hosted. |
 | `tools/runner_iniciar.vbs` | Inicia o runner (`C:\actions-runner`) sem janela; chamado pela tarefa do Windows no logon. |
 | `vercel.json`, `requirements.txt` | Configuração da publicação no Vercel; `requirements-local.txt` adiciona o que a máquina interna precisa. |
-| `sql/cupons_valor.sql` | Valor de cada cupom, derivada das fontes da consulta de cupons. |
+| `sql/cupons_valor.sql` | Valor de cada cupom (comanda), com as fontes da consulta de cupons e a conta do dashboard da Ação Copo 15 Anos. |
+
+## Fonte dos dados: a mesma do ERP e do dashboard dos copos
+
+Desde 04/12/2026 este dashboard usa **as mesmas queries e as mesmas regras** do Panorama do ERP
+(`erpimpettus/apps/coletor-pdv/sql/`) e do dashboard da Ação Copo 15 Anos, para os três mostrarem
+os mesmos números:
+
+| Indicador | Regra (igual ao ERP) | Query |
+|---|---|---|
+| Faturamento | soma de `FATURAMENTO` dos tipos de venda, por loja e dia | `sql/faturamento.sql` (= `vendas.sql` do coletor) |
+| TC das vendas | soma de `TC` (total de clientes) dos tipos de venda, por loja e dia | `sql/faturamento.sql` |
+| TC P/ PAG | clientes contados pelos pagamentos (cada pagamento = 1 cliente), tipos de venda somados por loja e dia | `sql/tc_pag.sql` (= `tc_pag.sql` do coletor) |
+| **TC (clientes)** | em **cada loja e cada dia**, o **maior** entre o TC das vendas e a TC P/ PAG; loja/dia sem TC P/ PAG fica com o TC das vendas. Corrige o TC lançado errado à mão sem nunca ficar abaixo dele | derivado |
+| Cupons | comandas da query de cupons do ERP: Espetto e Mané = controles distintos da `bd_vendas_v3` por loja, dia e tipo de venda; Villa Lobos = comandas da `vw_faturamento_villa_lobos_cupom`; demais marcas como no ERP | `sql/cupons.sql` (= `cupons.sql` do coletor) |
+| Dia sem venda | loja/dia sem faturamento e sem TC na query de vendas (só pagamentos ou cupons) **não conta** clientes nem cupons | `extract.py` |
+| Valor do cupom | Espetto/Mané: **consumo** da comanda (`valLiquido − valAcrescimo`, sem taxa de serviço), a base da regra "comanda acima de R$ 250" do dashboard dos copos; Villa Lobos: valor da comanda na view; Península: `TOT_CUPON` por comanda (ou soma dos produtos nos dias sem `BD_VENDAS`) | `sql/cupons_valor.sql` |
+
+As queries copiadas do coletor ficam **intactas** (só o cabeçalho de comentários é deste projeto); o
+filtro `>= 2026-01-01` entra por fora, ramo a ramo. Quando o B.I. mudar uma query no ERP, copiar o
+arquivo de novo para `sql/` e rodar `python publicar.py`. Em `data/dados.json`, cada linha traz também
+`tc_vendas` e `tc_pag` (as duas fontes do TC) e `regras.dias_tc_pag_maior` diz em quantos dias loja/dia
+a TC P/ PAG corrigiu o TC para cima.
 
 ## Cálculo
 
-- **TM por TC** = soma do faturamento ÷ soma de TC (pessoas), considerando só os
+- **TM por TC** = soma do faturamento ÷ soma de TC (clientes, a regra acima), considerando só os
   dias/lojas com TC informado.
 - **TM por cupom** = soma do faturamento ÷ soma de cupons, considerando só os
   dias/lojas com cupons informados.
@@ -169,13 +192,16 @@ python publicar.py                                                              
   O valor por cupom vem de `data/cupons_valor.parquet` (uma linha por cupom,
   consulta `sql/cupons_valor.sql`, mesmas fontes e filtros da contagem de cupons)
   e é consultado pelo servidor em `/api/cupons/faixa` e `/api/cupons/hist`.
-  Valor usado por fonte: `valLiquido` (BD_tc_V2), `Recebido` (DESCONTOS/Buteco),
-  `VlrTotal` (Sirène), soma de `valorTotal` por movimento (PRODUTOS SW),
-  soma de `productsValue_float` por `transactionId` (Villa Lobos/Zig) e `TOT_PAGO`
-  (Península). Cada cupom conta uma vez: nas BD_tc_V2, DESCONTOS e Península a
-  linha já é única por cupom; no PRODUTOS SW e no Zig as linhas (itens/pagamentos)
-  são agrupadas por cupom; no Sirène o `NrCupom` se repete no dia entre turnos,
-  mas com a hora de abertura cada linha é uma venda distinta.
+  Valor usado por fonte: consumo da comanda `valLiquido − valAcrescimo` somado por
+  controle (`bd_vendas_v3`, Espetto e Mané — a conta do dashboard dos copos, por isso
+  a soma dos cupons não fecha com o faturamento, que inclui taxa de serviço e desconta
+  cortesias), `valLiquido` por controle (BD_tc_V2, Bendito e Buteco), `Recebido`
+  (DESCONTOS/Buteco), `VlrTotal` (Sirène), soma de `valorTotal` por movimento
+  (PRODUTOS SW), `VALOR` por comanda da `vw_faturamento_villa_lobos_cupom` (Villa
+  Lobos) e `TOT_CUPON` por comanda (Península; nos dias sem `BD_VENDAS`, a soma dos
+  produtos da comanda). Cada cupom conta uma vez, com a mesma chave da contagem de
+  cupons; no Sirène o `NrCupom` se repete no dia entre turnos, mas cada linha é uma
+  venda distinta.
 
 Por que ramo a ramo: o `UNION ALL` inteiro de faturamento leva ~11 min no
 SQL Server 2014 (plano ruim); cada ramo isolado leva segundos.
